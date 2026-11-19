@@ -203,10 +203,38 @@ async function lessonPage(cid,lid){
   <div class="panel"><div class="section-head"><div><h2>${esc(l.title||'Untitled Lesson')}</h2><div class="muted">${curKind==='homework'?'Homework settings':'Lesson settings'}</div></div><div class="actions"><button class="btn secondary" onclick="editLesson('${enc(cid)}','${enc(lid)}','${curKind}')"><span class="mi">edit</span>Edit lesson</button><button class="btn danger" onclick="deleteLesson('${enc(cid)}','${enc(lid)}','${curKind}')"><span class="mi">delete</span></button></div></div>
   <div class="info-grid"><div><div class="k">Course</div><div class="v">${esc(c.title||'')}</div></div><div><div class="k">Order</div><div class="v">${Number(l.order)||1}</div></div><div><div class="k">Main video</div><div class="v">${main?`<a href="${esc(main)}" target="_blank" rel="noopener noreferrer">${esc(String(main).slice(0,30))}</a>`:'None (using parts)'}</div></div>${modeOf(c)==='session_code'?`<div><div class="k">Lesson code</div><div class="v">${esc(l.accessCode||'—')}</div></div>`:''}</div></div>
   <div class="panel"><div class="section-head"><div><h2>Lesson parts</h2><div class="muted">Each part has its own name and YouTube link. Students switch between them inside the lesson.</div></div><button class="btn primary" onclick="partForm('${enc(cid)}','${enc(lid)}',-1)"><span class="mi">add</span>Add Part</button></div><div id="parts-box">${partsTable(l.parts||[],cid,lid)}</div></div>
-  <div class="panel"><div class="section-head"><div><h2>Resources</h2><div class="muted">Files students see inside this lesson.</div></div></div>${resourceUploader()}<div id="lesson-resource-list">${renderLessonResources(l.resources||[])}</div></div>`;
+  <div class="panel"><div class="section-head"><div><h2>Resources</h2><div class="muted">Files students see inside this lesson.</div></div></div>${resourceUploader()}<div id="lesson-resource-list">${renderLessonResources(l.resources||[])}</div></div>
+  <div class="panel" id="views-panel"><div class="section-head"><div><h2>Views</h2><div class="muted">Every student who played this ${curKind==='homework'?'homework':'lesson'}: how far into the video they reached (skipping ahead counts) and its percentage of the video length.</div></div><button class="btn secondary" onclick="loadLessonViews('${enc(cid)}','${enc(lid)}')"><span class="mi">refresh</span>Refresh</button></div><div id="views-box"><div class="muted">Loading…</div></div></div>`;
+  loadLessonViews(enc(cid),enc(lid));
   $('lesson-resource-file').onchange=()=>{const f=$('lesson-resource-file').files?.[0];$('lesson-resource-file-label').textContent=f?`${f.name} · ${(f.size/(1024*1024)).toFixed(2)} MB`:'Choose a file'};
   $('lesson-resource-upload').onclick=()=>uploadLessonResource(cid,lid);
 }
+
+/* ---------- Lesson views (watch time per student) ---------- */
+function fmtDur(sec){sec=Math.max(0,Math.round(Number(sec)||0));const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60;return h?`${h}h ${String(m).padStart(2,'0')}m ${String(s).padStart(2,'0')}s`:m?`${m}m ${String(s).padStart(2,'0')}s`:`${s}s`}
+function viewStats(v){
+  const parts=Object.entries(v.parts||{}).map(([i,p])=>({i:Number(i),title:p.title||'',pos:Number(p.maxPos)||0,dur:Number(p.duration)||0})).sort((x,y)=>x.i-y.i);
+  let watched=0,total=0;
+  parts.forEach(p=>{if(p.dur>0){watched+=Math.min(p.pos,p.dur);total+=p.dur}else watched+=p.pos});
+  const known=parts.filter(p=>p.dur>0).length,count=Number(v.partsCount)||parts.length||1;
+  const pct=total>0?Math.min(100,Math.round(watched/total*100)):0;
+  return {parts,watched,total,pct,known,count};
+}
+window.loadLessonViews=async(a,b)=>{
+  const box=$('views-box');if(!box)return;
+  const cid=dec(a),lid=dec(b);box.innerHTML='<div class="muted">Loading…</div>';
+  try{
+    const snap=await getDocs(query(collection(db,'lessonViews'),where('lessonKey','==',`${cid}_${curKind}_${lid}`)));
+    const rows=snap.docs.map(d=>({id:d.id,...d.data()})).map(v=>({v,st:viewStats(v)})).sort((x,y)=>(y.v.lastWatchedAt?.seconds||0)-(x.v.lastWatchedAt?.seconds||0));
+    if(!rows.length){box.innerHTML='<div class="empty">No one has watched this yet.</div>';return}
+    const totalViews=rows.reduce((n,r)=>n+(Number(r.v.views)||1),0),avg=Math.round(rows.reduce((n,r)=>n+r.st.pct,0)/rows.length),done=rows.filter(r=>r.st.pct>=90).length;
+    const tr=rows.map(({v,st})=>{
+      const color=st.pct>=90?'var(--success)':st.pct>=40?'var(--orange)':'var(--danger)';
+      const partsLine=st.parts.length>1||st.count>1?`<div class="muted" style="font-size:11px;margin-top:4px">${st.parts.map(p=>`${esc(p.title||'Part '+(p.i+1))}: ${fmtDur(p.pos)}`).join(' · ')}${st.known<st.count?` · ${st.count-st.known} part(s) not opened yet`:''}</div>`:'';
+      return `<tr><td><strong>${esc(v.studentName||'Student')}</strong>${partsLine}</td><td>${Number(v.views)||1}</td><td><strong>${fmtDur(st.watched)}</strong>${st.total?`<div class="muted" style="font-size:11px">of ${fmtDur(st.total)}</div>`:''}</td><td style="min-width:150px"><div style="display:flex;align-items:center;gap:8px"><div style="flex:1;height:8px;background:#eceff4;border-radius:99px;overflow:hidden"><div style="width:${st.pct}%;height:100%;background:${color}"></div></div><strong style="font-size:13px;min-width:38px">${st.pct}%</strong></div></td><td>${v.lastWatchedAt?(v.lastWatchedAt.toDate?v.lastWatchedAt.toDate():new Date(v.lastWatchedAt)).toLocaleString():'—'}</td></tr>`}).join('');
+    box.innerHTML=`<div class="info-grid" style="margin-bottom:14px"><div><div class="k">Students who watched</div><div class="v">${rows.length}</div></div><div><div class="k">Total views</div><div class="v">${totalViews}</div></div><div><div class="k">Average watched</div><div class="v">${avg}%</div></div><div><div class="k">Watched 90%+</div><div class="v">${done}</div></div></div><div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Views</th><th>Reached</th><th>% of lesson</th><th>Last watched</th></tr></thead><tbody>${tr}</tbody></table></div>`;
+  }catch(e){console.error(e);box.innerHTML=`<div class="empty">Could not load views${e?.code?` (${esc(e.code)})`:''}. Check the Firestore rules for the "lessonViews" collection.</div>`}
+};
 window.partForm=async(a,b,i)=>{
   const cid=dec(a),lid=dec(b),idx=Number(i);
   const s=await getDoc(doc(db,'courses',cid,curKind,lid));if(!s.exists())return toast('Lesson not found.');
