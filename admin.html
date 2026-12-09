@@ -40,7 +40,7 @@ let staffRole=null,staffPermissions={};
 const DOCUMENT_UPLOAD_SCRIPT_URL='https://script.google.com/macros/s/AKfycbyfokYL63LhXhWWsw46X1799Jsa20i9RBMlh4fcoj_fEdbp35HoVa9S2F_I-gqfgzL3Cg/exec';
 
 /* ---------- Structure: Courses > Course > Lesson > Parts | Students > Student ---------- */
-const sections=[['overview','Overview','dashboard'],['courses','Courses','school'],['students','Students','group'],['payments','Payments','payments'],['contact','Contact','contact_support'],['announcement','Announcement bar','campaign'],['permissions','Assistant permissions','admin_panel_settings']];
+const sections=[['overview','Overview','dashboard'],['courses','Courses','school'],['students','Students','group'],['payments','Payments','payments'],['contact','Contact','contact_support'],['announcement','Announcement bar','campaign'],['promotions','Promotions & discounts','local_offer'],['permissions','Assistant permissions','admin_panel_settings']];
 let active='overview';
 let view={name:'overview'};
 const enc=encodeURIComponent,dec=decodeURIComponent;
@@ -70,7 +70,7 @@ async function fetchQuizzes(cid){return (await getDocs(collection(db,'courses',c
 /* ---------- Navigation ---------- */
 function renderTabs(){$('tabs').innerHTML=sections.filter(([k])=>k!=='permissions'||staffRole==='teacher').filter(([k])=>k!=='payments'||staffRole==='teacher'||staffPermissions.paymentsView).map(([k,l,i])=>`<button class="${active===k?'active':''}" onclick="load('${k}')"><span class="mi">${i}</span>${l}</button>`).join('')}
 async function guard(tab,fn){active=tab;renderTabs();$('content').innerHTML=loading();try{await fn()}catch(e){console.error(e);$('content').innerHTML='<div class="panel"><div class="empty">Something went wrong. Please try again.</div></div>'}}
-window.load=s=>{if(!staffRole)return;if(s==='permissions'&&staffRole!=='teacher')return toast('Only the teacher can change assistant permissions.');if(s==='payments'&&!permissionAllowed('paymentsView'))return toast('You do not have permission to view payments.');if(s==='courses'&&!permissionAllowed('coursesView'))return toast('You do not have permission to view courses.');if(s==='students'&&!permissionAllowed('studentsView'))return toast('You do not have permission to view students.');if((s==='contact'||s==='announcement')&&!permissionAllowed('contactManage'))return toast('You do not have permission to manage contact information.');view={name:s};return guard(s,()=>({overview,students,courses,payments,contact,announcement,permissions:permissionPage})[s]())};
+window.load=s=>{if(!staffRole)return;if(s==='permissions'&&staffRole!=='teacher')return toast('Only the teacher can change assistant permissions.');if(s==='payments'&&!permissionAllowed('paymentsView'))return toast('You do not have permission to view payments.');if(s==='courses'&&!permissionAllowed('coursesView'))return toast('You do not have permission to view courses.');if(s==='students'&&!permissionAllowed('studentsView'))return toast('You do not have permission to view students.');if((s==='contact'||s==='announcement'||s==='promotions')&&!permissionAllowed('contactManage'))return toast('You do not have permission to manage contact information.');view={name:s};return guard(s,()=>({overview,students,courses,payments,contact,announcement,promotions,permissions:permissionPage})[s]())};
 window.openCourse=e=>{if(!permissionAllowed('coursesView'))return toast('You do not have permission to view courses.');return guard('courses',()=>coursePage(dec(e)))};
 window.openLesson=(a,b,k)=>{if(!permissionAllowed('coursesView'))return toast('You do not have permission to view courses.');curKind=k==='homework'?'homework':'lessons';return guard('courses',()=>lessonPage(dec(a),dec(b)))};
 window.openStudent=e=>{if(!permissionAllowed('studentsView'))return toast('You do not have permission to view students.');return guard('students',()=>studentPage(dec(e)))};
@@ -508,6 +508,76 @@ async function announcement(){
     if($('an-on').checked&&!$('an-text').value.trim())return toast('Write the announcement text first.');
     try{await setDoc(doc(db,'settings','announcement'),{enabled:$('an-on').checked,text:$('an-text').value.trim(),zoomLink:link,buttonText:$('an-btn').value.trim(),updatedAt:serverTimestamp()},{merge:true});toast('Announcement saved.')}catch(error){console.error(error);toast('Could not save the announcement.')}};
 }
+
+/* ---------- Promotions: discounts + popup ads ---------- */
+let promoItems=[],promoCourseList=[];
+function promoSize(items){return new Blob([JSON.stringify(items)]).size}
+async function savePromos(){
+  if(promoSize(promoItems)>900*1024)throw new Error('size');
+  await setDoc(doc(db,'settings','promotions'),{items:promoItems,updatedAt:serverTimestamp()});
+}
+async function promotions(){
+  const [s,cs]=await Promise.all([getDoc(doc(db,'settings','promotions')),getDocs(collection(db,'courses'))]);
+  promoItems=s.exists()&&Array.isArray(s.data().items)?s.data().items:[];
+  promoCourseList=cs.docs.map(d=>({id:d.id,...d.data()}));
+  const today=new Date().toISOString().slice(0,10);
+  const rows=promoItems.map(p=>{
+    const expired=p.endDate&&p.endDate<today;
+    const img=p.imageBase64?(p.imageBase64.startsWith('data:')?p.imageBase64:'data:image/jpeg;base64,'+p.imageBase64):'';
+    const course=promoCourseList.find(c=>c.id===p.courseId);
+    return `<div style="display:flex;gap:14px;align-items:center;padding:12px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px;flex-wrap:wrap">
+      <div style="width:84px;height:60px;border-radius:9px;background:#e9edf3;overflow:hidden;flex:none;display:grid;place-items:center">${img?`<img src="${img}" style="width:100%;height:100%;object-fit:cover">`:`<span class="mi">${p.type==='discount'?'local_offer':'campaign'}</span>`}</div>
+      <div style="flex:1;min-width:200px"><strong>${esc(p.title||(p.type==='discount'?'Discount':'Announcement'))}</strong>
+        <div class="muted">${p.type==='discount'?`${esc(p.percent)}% off · ${esc(course?.title||p.courseTitle||'(course deleted)')}`:'General announcement'}${p.endDate?' · ends '+esc(p.endDate):''}</div>
+        <div class="muted" style="margin-top:3px">${esc((p.text||'').slice(0,90))}</div></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="muted">${expired?'Expired':p.enabled!==false?'Live':'Hidden'}</span>
+        <button class="btn secondary" onclick="promoToggle('${p.id}')">${p.enabled!==false?'Hide':'Show'}</button>
+        <button class="btn secondary" onclick="promoForm('${p.id}')">Edit</button>
+        <button class="btn secondary" style="color:#c0392b" onclick="promoDelete('${p.id}')">Delete</button></div></div>`}).join('');
+  $('content').innerHTML=`<div class="panel"><div class="section-head"><div><h2>Promotions &amp; discounts</h2><div class="muted">Popups shown to everyone when they open the platform. A discount also lowers the course price in the cart and checkout.</div></div><button class="btn primary" onclick="promoForm()">+ New promotion</button></div>${rows||'<div class="empty">No promotions yet.</div>'}</div>`;
+}
+window.promoToggle=async pid=>{const p=promoItems.find(x=>x.id===pid);if(!p)return;p.enabled=p.enabled===false;p.updatedAt=Date.now();try{await savePromos();toast(p.enabled?'Promotion is live.':'Promotion hidden.');promotions()}catch(e){console.error(e);toast('Could not save. Check Firestore rules.')}};
+window.promoDelete=async pid=>{if(!confirm('Delete this promotion?'))return;promoItems=promoItems.filter(x=>x.id!==pid);try{await savePromos();toast('Promotion deleted.');promotions()}catch(e){console.error(e);toast('Could not delete. Check Firestore rules.')}};
+window.promoForm=pid=>{
+  const p=promoItems.find(x=>x.id===pid)||{type:'discount',enabled:true};
+  const opts=promoCourseList.map(c=>`<option value="${esc(c.id)}" ${p.courseId===c.id?'selected':''}>${esc(c.title||'Untitled')} — ${esc(modeLabel(c))}</option>`).join('');
+  const img=p.imageBase64?(p.imageBase64.startsWith('data:')?p.imageBase64:'data:image/jpeg;base64,'+p.imageBase64):'';
+  modal(pid?'Edit promotion':'New promotion',`<form id="promo-form">
+   <div class="field"><label>Type</label><select id="pr-type"><option value="discount" ${p.type==='discount'?'selected':''}>Course discount</option><option value="general" ${p.type==='general'?'selected':''}>General announcement</option></select></div>
+   <div class="field"><label>Title (optional)</label><input id="pr-title" value="${esc(p.title||'')}" placeholder="Big summer sale!"></div>
+   <div class="field"><label>Announcement text</label><textarea id="pr-text" rows="3" placeholder="Write the announcement...">${esc(p.text||'')}</textarea></div>
+   <div id="pr-disc"><div class="field"><label>Discount percentage (1–95)</label><input id="pr-pct" type="number" min="1" max="95" step="1" value="${esc(p.percent||'')}" placeholder="20"></div>
+   <div class="field"><label>Course</label><select id="pr-course"><option value="">Select a course…</option>${opts}</select><div class="hint">The discount only changes the price of paid courses. Free / code courses just show the announcement.</div></div></div>
+   <div class="field"><label>Image (optional)</label><input id="pr-img" type="file" accept="image/*"><div id="pr-img-prev" style="margin-top:8px">${img?`<img src="${img}" style="max-width:100%;max-height:150px;border-radius:9px">`:''}</div>${img?'<label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input id="pr-img-rm" type="checkbox" style="width:auto"> Remove current image</label>':''}</div>
+   <div class="field"><label>End date (optional)</label><input id="pr-end" type="date" value="${esc(p.endDate||'')}"><div class="hint">After this day the promotion and its discount switch off automatically.</div></div>
+   <div class="field"><label><input id="pr-on" type="checkbox" ${p.enabled!==false?'checked':''} style="width:auto;margin-inline-end:8px">Live (visible to visitors)</label></div>
+   <div class="actions"><button class="btn primary">Save</button><button type="button" class="btn secondary" onclick="closeModal()">Cancel</button></div></form>`);
+  const sync=()=>{$('pr-disc').style.display=$('pr-type').value==='discount'?'block':'none'};$('pr-type').onchange=sync;sync();
+  $('pr-img').onchange=async()=>{const f=$('pr-img').files[0];if(f)$('pr-img-prev').innerHTML=`<img src="${URL.createObjectURL(f)}" style="max-width:100%;max-height:150px;border-radius:9px">`};
+  $('promo-form').onsubmit=async e=>{e.preventDefault();
+    const type=$('pr-type').value,text=$('pr-text').value.trim(),title=$('pr-title').value.trim();
+    const out={id:p.id||id(),type,title,text,enabled:$('pr-on').checked,endDate:$('pr-end').value||'',imageBase64:p.imageBase64||'',updatedAt:Date.now()};
+    if(!text&&type==='general'&&!$('pr-img').files[0]&&!out.imageBase64)return toast('Write some text or add an image.');
+    if(type==='discount'){
+      const pct=Math.floor(Number($('pr-pct').value)||0),cid=$('pr-course').value;
+      if(pct<1||pct>95)return toast('Discount must be between 1 and 95%.');
+      if(!cid)return toast('Choose the course for this discount.');
+      const c=promoCourseList.find(x=>x.id===cid);out.percent=pct;out.courseId=cid;out.courseTitle=c?.title||'';
+    }
+    if($('pr-img-rm')?.checked)out.imageBase64='';
+    const btn=e.target.querySelector('.btn.primary');btn.disabled=true;
+    try{
+      const f=$('pr-img').files[0];
+      if(f)out.imageBase64=await fileToBase64(await compressImage(f,170*1024,900));
+      const next=promoItems.filter(x=>x.id!==out.id);const idx=promoItems.findIndex(x=>x.id===out.id);
+      if(idx>=0){next.splice(idx,0,out)}else next.unshift(out);
+      const prev=promoItems;promoItems=next;
+      try{await savePromos()}catch(err){promoItems=prev;throw err}
+      closeModal();toast('Promotion saved.');promotions();
+    }catch(err){console.error(err);toast(err.message==='size'?'Too many/too large images. Remove an old promotion or use a smaller image.':'Could not save. Check Firestore rules for settings/promotions.')}
+    finally{btn.disabled=false}
+  };
+};
 const DEFAULT_ASSISTANT_PERMISSIONS={coursesView:true,coursesEdit:true,coursesDelete:false,studentsView:true,studentsEdit:true,studentsAccess:true,studentsVerify:true,studentsDelete:false,paymentsView:false,paymentsManage:false,contactManage:false,quizAttemptsGrant:false,quizAttemptsGrantAll:false,dangerZone:false};
 const PERMISSION_LABELS=[['coursesView','View courses and lessons'],['coursesEdit','Create/edit courses, lessons, quizzes and resources'],['coursesDelete','Delete courses, lessons and quizzes'],['studentsView','View student records'],['studentsEdit','Edit student details and instructions'],['studentsAccess','Grant/revoke course or lesson access; pause accounts'],['studentsVerify','Approve/reject student verification'],['studentsDelete','Delete student records'],['paymentsView','View payment requests and receipts'],['paymentsManage','Approve/reject payments and change payment numbers'],['contactManage','Edit contact information'],['quizAttemptsGrant','Give a student an extra quiz attempt (from the quiz page)'],['quizAttemptsGrantAll','Give ALL students a new quiz attempt (Attempt 2 for everyone)'],['dangerZone','Open Danger Zone']];
 function permissionAllowed(key){return staffRole==='teacher'||!!staffPermissions[key]}
